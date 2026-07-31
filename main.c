@@ -1,6 +1,6 @@
 #include <stdio.h> 
 #include <windows.h> 
-#include <mmsystem.h> // NUEVO: Librería multimedia de Windows para el audio
+#include <mmsystem.h> // Librería multimedia de Windows para el audio
 #include <conio.h> 
 #include <stdlib.h> 
 #include <time.h> 
@@ -30,7 +30,7 @@ const int TETROMINOS[7][4][4] = {
 };
 
 void clearScreen(){
-    printf("\033[H\033[J"); 
+    printf("\033[H"); 
 }
 
 void spawnPiece(int activePiece[4][4], int pieceType) {
@@ -83,6 +83,15 @@ int clearLines(int board[ROWS][COLUMNS]) {
 }
 
 int main(){
+
+    //Creamos un búfer en memoria de 8KB para agrupar todos los printf
+    char printBuffer[8192];
+    setvbuf(stdout, printBuffer, _IOFBF, sizeof(printBuffer));
+
+
+    //Ocultamos el cursor de la terminal
+    printf("\033[?25l");
+
     srand(time(NULL));
 
     int board[ROWS][COLUMNS] = {0};
@@ -100,11 +109,10 @@ int main(){
     int nextPiece = rand() % 7;
     spawnPiece(activePiece, rand() % 7);
 
-    // NUEVO: Disparamos la música en bucle asíncrono justo antes de que inicie el juego
+    // Disparamos la música en bucle asíncrono justo antes de que inicie el juego
     PlaySound("volt.wav", NULL, SND_FILENAME | SND_ASYNC | SND_LOOP);
 
     while(gameRunning){
-
         while (_kbhit()) {
             char key = _getch();
             if (key == 'q' || key == 'Q') gameRunning = 0;
@@ -225,7 +233,14 @@ int main(){
     
     // OPCIONAL: Apagar la música cuando pierdes (NULL elimina cualquier sonido actual)
     PlaySound(NULL, 0, 0);
-    
+
+    //Volvemos a mostrar el cursor en la terminal
+    printf("\033[?25h");
+
     printf("\n¡Juego terminado! Llegaste al Nivel %d con %d Puntos.\n", level, score);
+
+    //es para asegurarnos de que se imprime la memoria del mensaje final
+    fflush(stdout);
+    
     return 0;
 }
