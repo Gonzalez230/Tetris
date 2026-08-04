@@ -1,246 +1,286 @@
 #include <stdio.h> 
 #include <windows.h> 
-#include <mmsystem.h> // Librería multimedia de Windows para el audio
+#include <mmsystem.h> 
 #include <conio.h> 
 #include <stdlib.h> 
 #include <time.h> 
 
-#define ROWS 20
-#define COLUMNS 10 
+// ============================================================================
+// 1. CONFIGURACIÓN (Evitar "Magic Numbers")
+// ============================================================================
+#define BOARD_ROWS 20
+#define BOARD_COLS 10 
+#define TARGET_FPS_MS 33
 
-const char* COLORS[] = {
-    "\033[0m",    
-    "\033[36m",   // Cyan (I)
-    "\033[33m",   // Amarillo (O)
-    "\033[35m",   // Magenta (T)
-    "\033[32m",   // Verde (S)
-    "\033[31m",   // Rojo (Z)
-    "\033[34m",   // Azul (J)
-    "\033[37m"    // Blanco (L)
+// ============================================================================
+// 2. DOMINIO / ESTADO DEL JUEGO (Data Layer)
+// ============================================================================
+// Agrupamos TODAS las variables sueltas en una sola entidad.
+typedef struct {
+    int board[BOARD_ROWS][BOARD_COLS];
+    int activePiece[4][4];
+    int pieceX;
+    int pieceY;
+    int nextPiece;
+    int score;
+    int level;
+    int gravityThreshold;
+    int currentTick;
+    int isRunning;
+} GameState;
+
+
+// ============================================================================
+// 3. MOTOR DEL JUEGO (Lógica y Físicas) - Prefijo: "Engine_"
+// ============================================================================
+
+// El uso de 'static' hace que estas variables y funciones sean PRIVADAS. 
+// La interfaz gráfica no tiene por qué saber cómo son las matrices matemáticas.
+static const int TETROMINOS[7][4][4] = {
+    {{0,0,0,0}, {1,1,1,1}, {0,0,0,0}, {0,0,0,0}}, // I
+    {{0,0,0,0}, {0,1,1,0}, {0,1,1,0}, {0,0,0,0}}, // O
+    {{0,0,0,0}, {0,1,0,0}, {1,1,1,0}, {0,0,0,0}}, // T
+    {{0,0,0,0}, {0,1,1,0}, {1,1,0,0}, {0,0,0,0}}, // S
+    {{0,0,0,0}, {1,1,0,0}, {0,1,1,0}, {0,0,0,0}}, // Z
+    {{0,0,0,0}, {1,0,0,0}, {1,1,1,0}, {0,0,0,0}}, // J
+    {{0,0,0,0}, {0,0,1,0}, {1,1,1,0}, {0,0,0,0}}, // L
 };
 
-const int TETROMINOS[7][4][4] = {
-    {{0,0,0,0}, {1,1,1,1}, {0,0,0,0}, {0,0,0,0}},
-    {{0,0,0,0}, {0,1,1,0}, {0,1,1,0}, {0,0,0,0}},
-    {{0,0,0,0}, {0,1,0,0}, {1,1,1,0}, {0,0,0,0}},
-    {{0,0,0,0}, {0,1,1,0}, {1,1,0,0}, {0,0,0,0}},
-    {{0,0,0,0}, {1,1,0,0}, {0,1,1,0}, {0,0,0,0}},
-    {{0,0,0,0}, {1,0,0,0}, {1,1,1,0}, {0,0,0,0}},
-    {{0,0,0,0}, {0,0,1,0}, {1,1,1,0}, {0,0,0,0}},
-};
-
-void clearScreen(){
-    printf("\033[H"); 
-}
-
-void spawnPiece(int activePiece[4][4], int pieceType) {
-    for (int y = 0; y < 4; y++){
-        for (int x = 0; x < 4; x++) {
-            if (TETROMINOS[pieceType][y][x] != 0) {
-                activePiece[y][x] = pieceType + 1;
-            } else {
-                activePiece[y][x] = 0;
-            }
-        }
-    }
-}
-
-int checkCollision(int board[ROWS][COLUMNS],int pieceMatrix[4][4], int futureX, int futureY) {
+// Función Privada (Utility)
+static int checkCollision(const GameState* state, int pieceMatrix[4][4], int futureX, int futureY) {
     for (int py = 0; py < 4; py++){
         for (int px = 0; px < 4; px++){
             if (pieceMatrix[py][px] != 0){
                 int checkX = futureX + px;
                 int checkY = futureY + py;
-            
-                if (checkX < 0 || checkX >= COLUMNS || checkY >= ROWS) return 1; 
-                if (checkY >= 0 && board[checkY][checkX] != 0) return 1; 
+                if (checkX < 0 || checkX >= BOARD_COLS || checkY >= BOARD_ROWS) return 1; 
+                if (checkY >= 0 && state->board[checkY][checkX] != 0) return 1; 
             }
         }
     }
     return 0; 
 }
 
-int clearLines(int board[ROWS][COLUMNS]) {
+// Función Privada
+static void clearLines(GameState* state) {
     int linesCleared = 0; 
-    for (int y = ROWS - 1; y >= 0; y--) {
+    for (int y = BOARD_ROWS - 1; y >= 0; y--) {
         int isFull = 1;
-        for (int x = 0; x < COLUMNS; x++) {
-            if (board[y][x] == 0) {
-                isFull = 0; 
-                break; 
+        for (int x = 0; x < BOARD_COLS; x++) {
+            if (state->board[y][x] == 0) {
+                isFull = 0; break; 
             }
         }
         if (isFull) {
             for (int moveY = y; moveY > 0; moveY--) {
-                for (int x = 0; x < COLUMNS; x++) board[moveY][x] = board[moveY- 1][x];
+                for (int x = 0; x < BOARD_COLS; x++) state->board[moveY][x] = state->board[moveY - 1][x];
             }
-            for (int x = 0; x < COLUMNS; x++) board[0][x] = 0;
+            for (int x = 0; x < BOARD_COLS; x++) state->board[0][x] = 0;
             y++;
             linesCleared++;
         }
     }
-    return linesCleared; 
+
+    // Cálculo de puntuación (SRP: Separamos la matemática del dibujado)
+    if (linesCleared > 0) {
+        if (linesCleared == 1) state->score += 40 * state->level;
+        else if (linesCleared == 2) state->score += 100 * state->level;
+        else if (linesCleared == 3) state->score += 300 * state->level;
+        else if (linesCleared == 4) state->score += 1200 * state->level;
+
+        state->level = (state->score / 500) + 1;
+        state->gravityThreshold = 16 - state->level;
+        if (state->gravityThreshold < 1) state->gravityThreshold = 1;
+    }
 }
 
-int main(){
+// API PÚBLICA DEL MOTOR (Se pasan punteros al estado para evitar copias masivas de memoria)
+void Engine_SpawnPiece(GameState* state, int pieceType) {
+    // Cláusula de guarda (Guard Clause): Previene crashes si llega un puntero nulo
+    if (state == NULL) return; 
 
-    //Creamos un búfer en memoria de 8KB para agrupar todos los printf
+    state->pieceX = 3; 
+    state->pieceY = 0;
+    for (int y = 0; y < 4; y++){
+        for (int x = 0; x < 4; x++) {
+            state->activePiece[y][x] = TETROMINOS[pieceType][y][x] ? pieceType + 1 : 0;
+        }
+    }
+}
+
+void Engine_Init(GameState* state) {
+    if (state == NULL) return;
+    
+    // Inicialización en cero (Memoria limpia)
+    memset(state, 0, sizeof(GameState));
+    
+    state->isRunning = 1;
+    state->level = 1;
+    state->gravityThreshold = 15;
+    state->nextPiece = rand() % 7;
+    
+    Engine_SpawnPiece(state, rand() % 7);
+}
+
+void Engine_MoveHorizontal(GameState* state, int direction) {
+    if (!checkCollision(state, state->activePiece, state->pieceX + direction, state->pieceY)) {
+        state->pieceX += direction;
+    }
+}
+
+void Engine_Rotate(GameState* state) {
+    int tempPiece[4][4] = {0};
+    for (int y = 0; y < 4; y++){
+        for (int x = 0; x < 4; x++) tempPiece[y][x] = state->activePiece[3 - x][y];
+    }
+    if (!checkCollision(state, tempPiece, state->pieceX, state->pieceY)) {
+        for (int y = 0; y < 4; y++) {
+            for (int x = 0; x < 4; x++) state->activePiece[y][x] = tempPiece[y][x];
+        }
+    }
+}
+
+void Engine_ApplyGravity(GameState* state) {
+    state->currentTick++;
+    if (state->currentTick >= state->gravityThreshold) {
+        if (!checkCollision(state, state->activePiece, state->pieceX, state->pieceY + 1)) {
+            state->pieceY++;
+        } else {
+            // Fusionar pieza con el tablero
+            for (int py = 0; py < 4; py++) {
+                for (int px = 0; px < 4; px++) {
+                    if (state->activePiece[py][px] != 0) {
+                        state->board[state->pieceY + py][state->pieceX + px] = state->activePiece[py][px];
+                    }
+                }
+            }
+            clearLines(state);
+            Engine_SpawnPiece(state, state->nextPiece);
+            state->nextPiece = rand() % 7; 
+            
+            // Game Over Check
+            if (checkCollision(state, state->activePiece, state->pieceX, state->pieceY)){
+                state->isRunning = 0;
+            }
+        }
+        state->currentTick = 0;
+    }
+}
+
+
+// ============================================================================
+// 4. CAPA DE RENDERIZADO (Vista) - Prefijo: "Render_"
+// ============================================================================
+
+// El renderizado es estricto: recibe "const GameState*" 
+// Promete por contrato (Const Correctness) que jamás modificará la matriz del juego.
+static const char* COLORS[] = {
+    "\033[0m", "\033[36m", "\033[33m", "\033[35m", 
+    "\033[32m", "\033[31m", "\033[34m", "\033[37m"
+};
+
+void Render_Init() {
+    printf("\033[?25l"); // Ocultar cursor
+}
+
+void Render_Cleanup() {
+    printf("\033[?25h"); // Mostrar cursor
+    fflush(stdout);
+}
+
+void Render_DrawFrame(const GameState* state) {
+    if (state == NULL) return;
+
+    printf("\033[H"); // Regresar cursor sin borrar (Doble Buffering efecto)
+    printf("%s", COLORS[0]);
+    printf("   T E T R I S\n");
+    printf(" (Senior Edition)\n\n");
+    printf(" LEVEL: %d   SCORE: %d\n\n", state->level, state->score);
+    
+    for (int y = 0; y < BOARD_ROWS; y++){
+        printf("<!");
+        for(int x = 0; x < BOARD_COLS; x++){
+            int cellValue = 0; 
+            // 1. Proyectar pieza activa
+            if(y >= state->pieceY && y < state->pieceY + 4 && x >= state->pieceX && x < state->pieceX + 4){
+                if (state->activePiece[y - state->pieceY][x - state->pieceX] != 0) {
+                    cellValue = state->activePiece[y - state->pieceY][x - state->pieceX];
+                }
+            }
+            // 2. Proyectar fondo si no hay pieza
+            if(cellValue == 0 && state->board[y][x] != 0){
+                cellValue = state->board[y][x];
+            }
+
+            if(cellValue != 0) printf("%s[]%s", COLORS[cellValue], COLORS[0]);
+            else printf(" .");
+        }
+        printf("!>"); 
+        
+        // UI Lateral
+        if (y == 2) printf("    NEXT:");
+        else if (y >= 4 && y < 8) {
+            printf("    "); 
+            for (int nx = 0; nx < 4; nx++) {
+                if (TETROMINOS[state->nextPiece][y - 4][nx] != 0) 
+                    printf("%s[]%s", COLORS[state->nextPiece + 1], COLORS[0]); 
+                else 
+                    printf("  "); 
+            }
+        }
+        printf("\n"); 
+    }
+    printf("  ====================\n");
+    fflush(stdout); // Volcar buffer de memoria
+}
+
+// ============================================================================
+// 5. CONTROLADOR (Input y Game Loop)
+// ============================================================================
+
+void Input_ProcessKeyboard(GameState* state) {
+    while (_kbhit()) {
+        char key = _getch();
+        if (key == 'q' || key == 'Q') state->isRunning = 0;
+        else if (key == 'a' || key == 'A') Engine_MoveHorizontal(state, -1);
+        else if (key == 'd' || key == 'D') Engine_MoveHorizontal(state, 1);
+        else if (key == 'w' || key == 'W') Engine_Rotate(state);
+        else if (key == 's' || key == 'S') {
+            if (!checkCollision(state, state->activePiece, state->pieceX, state->pieceY + 1)) {
+                state->pieceY++;
+                state->score += 1; 
+            }
+        }
+    }
+}
+
+int main() {
+    // 1. Optimización del buffer de la consola
     char printBuffer[8192];
     setvbuf(stdout, printBuffer, _IOFBF, sizeof(printBuffer));
-
-
-    //Ocultamos el cursor de la terminal
-    printf("\033[?25l");
-
-    srand(time(NULL));
-
-    int board[ROWS][COLUMNS] = {0};
-    int gameRunning = 1;
-
-    int score = 0;
-    int level = 1;
-    int gravityThreshold = 15; 
-
-    int activePiece[4][4] = {0};
-    int pieceX = 3; 
-    int pieceY = 0; 
-    int ticks = 0; 
     
-    int nextPiece = rand() % 7;
-    spawnPiece(activePiece, rand() % 7);
+    srand(time(NULL));
+    Render_Init();
 
-    // Disparamos la música en bucle asíncrono justo antes de que inicie el juego
+    // 2. Instanciación del Estado (Memoria Local)
+    GameState gameState;
+    Engine_Init(&gameState); // Pasamos el puntero (la llave de la memoria)
+
     PlaySound("volt.wav", NULL, SND_FILENAME | SND_ASYNC | SND_LOOP);
 
-    while(gameRunning){
-        while (_kbhit()) {
-            char key = _getch();
-            if (key == 'q' || key == 'Q') gameRunning = 0;
-            else if (key == 'a' || key == 'A') {
-                if (!checkCollision(board, activePiece, pieceX - 1, pieceY)) pieceX--;
-            }
-            else if (key == 'd' || key == 'D'){
-                if (!checkCollision(board, activePiece, pieceX + 1, pieceY)) pieceX++;
-            }
-            else if (key == 'w' || key == 'W') {
-                int tempPiece[4][4] = {0};
-                for (int y = 0; y < 4; y++){
-                    for (int x = 0; x < 4; x++) tempPiece[y][x] = activePiece[3 - x][y];
-                }
-                if (!checkCollision(board, tempPiece, pieceX, pieceY)) {
-                    for (int y = 0; y < 4; y++) {
-                        for (int x = 0; x < 4; x++) activePiece[y][x] = tempPiece[y][x];
-                    }
-                }
-            }
-            else if (key == 's' || key == 'S') {
-                if (!checkCollision(board, activePiece, pieceX, pieceY + 1)) {
-                    pieceY++;
-                    score += 1; 
-                }
-            }
-        }
-
-        ticks++;
-        if (ticks >= gravityThreshold) {
-            if (!checkCollision(board, activePiece, pieceX, pieceY + 1)) {
-                pieceY++;
-            } else {
-                for (int py = 0; py < 4; py++) {
-                    for (int px = 0; px < 4; px++) {
-                        if (activePiece[py][px] != 0) {
-                            board[pieceY + py][pieceX + px] = activePiece[py][px];
-                        }
-                    }
-                }
-
-                int lines = clearLines(board);
-                if (lines > 0) {
-                    if (lines == 1) score += 40 * level;
-                    else if (lines == 2) score += 100 * level;
-                    else if (lines == 3) score += 300 * level;
-                    else if (lines == 4) score += 1200 * level;
-
-                    level = (score / 500) + 1;
-                    gravityThreshold = 16 - level;
-                    if (gravityThreshold < 1) gravityThreshold = 1;
-                }
-
-                spawnPiece(activePiece, nextPiece);
-                nextPiece = rand() % 7; 
-                
-                pieceY = 0;
-                pieceX = 3;
-
-                if (checkCollision(board, activePiece, pieceX, pieceY)){
-                    gameRunning = 0;
-                }
-            }
-            ticks = 0;
-        }
-
-        clearScreen();
-        printf("%s", COLORS[0]);
-        printf("   T E T R I S\n");
-        printf(" (Windows Edition)\n\n");
-        printf(" LEVEL: %d   SCORE: %d\n\n", level, score);
-        printf(" A(Izq), D(Der), S(Bajar), W(Rotar)\n\n");
-
-        for (int y = 0; y < ROWS; y++){
-            printf("<!");
-            for(int x = 0; x < COLUMNS; x++){
-                int cellValue = 0; 
-
-                if(y >= pieceY && y < pieceY + 4 && x >= pieceX && x < pieceX + 4){
-                    if (activePiece[y - pieceY][x - pieceX] != 0) {
-                        cellValue = activePiece[y - pieceY][x - pieceX];
-                    }
-                }
-                
-                if(cellValue == 0 && board[y][x] != 0){
-                    cellValue = board[y][x];
-                }
-
-                if(cellValue != 0){
-                    printf("%s[]%s", COLORS[cellValue], COLORS[0]);
-                } else {
-                    printf(" .");
-                }
-            }
-            
-            printf("!>"); 
-
-            if (y == 2) {
-                printf("    SIGUIENTE:");
-            }
-            else if (y >= 4 && y < 8) {
-                printf("    "); 
-                for (int nx = 0; nx < 4; nx++) {
-                    if (TETROMINOS[nextPiece][y - 4][nx] != 0) {
-                        printf("%s[]%s", COLORS[nextPiece + 1], COLORS[0]); 
-                    } else {
-                        printf("  "); 
-                    }
-                }
-            }
-
-            printf("\n"); 
-        }
-
-        printf("  ====================\n");
-        Sleep(33);
+    // 3. El Bucle Principal (Limpio, legible, una sola responsabilidad por línea)
+    while (gameState.isRunning) {
+        Input_ProcessKeyboard(&gameState);
+        Engine_ApplyGravity(&gameState);
+        Render_DrawFrame(&gameState);
+        
+        Sleep(TARGET_FPS_MS);
     }
     
-    // OPCIONAL: Apagar la música cuando pierdes (NULL elimina cualquier sonido actual)
+    // 4. Limpieza (Tear Down)
     PlaySound(NULL, 0, 0);
-
-    //Volvemos a mostrar el cursor en la terminal
-    printf("\033[?25h");
-
-    printf("\n¡Juego terminado! Llegaste al Nivel %d con %d Puntos.\n", level, score);
-
-    //es para asegurarnos de que se imprime la memoria del mensaje final
-    fflush(stdout);
+    Render_Cleanup();
     
+    printf("\nGame Over! Llegaste al Nivel %d con %d Puntos.\n", gameState.level, gameState.score);
     return 0;
 }
